@@ -199,10 +199,20 @@ jobs:
           BUILD_NUMBER: ${{ needs.meta.outputs.build_number }}
         run: |
           set -euo pipefail
-          flutter build apk --release --split-per-abi \
-            --build-name="$APP_VERSION" --build-number="$BUILD_NUMBER"
-          flutter build apk --release \
-            --build-name="$APP_VERSION" --build-number="$BUILD_NUMBER"
+          # Maven Central occasionally answers 429 (rate limit); retry.
+          build() {
+            for attempt in 1 2 3; do
+              if flutter build apk --release "$@" \
+                --build-name="$APP_VERSION" --build-number="$BUILD_NUMBER"; then
+                return 0
+              fi
+              echo "::warning::Build attempt $attempt failed, retrying in 60s"
+              sleep 60
+            done
+            return 1
+          }
+          build --split-per-abi
+          build
 
       - name: Collect APKs
         env:
