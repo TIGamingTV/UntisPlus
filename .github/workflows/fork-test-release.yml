@@ -1,8 +1,14 @@
 # Fork-only workflow: builds test APKs and IPAs of this fork and publishes
 # them as a GitHub pre-release on this repository (not on ninocss/UntisPlus).
 #
-# * Every push to `fork/test-build` publishes a new test release.
-# * "Run workflow" builds any branch, tag or commit on demand.
+# * Every push to `fork/test-build` publishes a new test release. A newer push
+#   cancels a build that is still running.
+# * "Run workflow" (workflow_dispatch) builds any branch, tag or commit, but
+#   GitHub only offers it once this file also exists on the default branch.
+#
+# GITHUB_TOKEN may only tag commits whose workflow files match a version that
+# is on a branch tip. Do not push workflow changes with [skip ci] while a
+# build runs, or its release step is refused (HTTP 403).
 #
 # Android test builds use the application id `com.ninocss.untisplus.fork`, so
 # they install next to the official app instead of conflicting with it.
@@ -352,4 +358,7 @@ jobs:
           } > notes.md
           flags=(--target "$SHA" --title "Test build ${TAG#test-}" --notes-file notes.md)
           if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
-          gh release create "$TAG" release_assets/* --repo "$GITHUB_REPOSITORY" "${flags[@]}"
+          if ! gh release create "$TAG" release_assets/* --repo "$GITHUB_REPOSITORY" "${flags[@]}"; then
+            echo "::error::Release refused. If the workflow file changed since this build started, push again to rebuild (see the note at the top of this workflow). The builds remain available as artifacts of this run."
+            exit 1
+          fi
