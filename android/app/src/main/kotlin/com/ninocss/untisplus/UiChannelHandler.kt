@@ -105,9 +105,14 @@ internal class UiChannelHandler(
             "paper" to ".IconPaper",
         )
         val target = aliases[icon] ?: return false
+        // Alias classes live in the code namespace, which differs from the
+        // package name when an application id suffix is used (fork builds).
+        // The activity class is kept by its manifest entry, so R8 never moves
+        // it to another package.
+        val classNamespace = activity.javaClass.`package`?.name ?: activity.packageName
         aliases.values.forEach { alias ->
             activity.packageManager.setComponentEnabledSetting(
-                ComponentName(activity.packageName, "${activity.packageName}$alias"),
+                ComponentName(activity.packageName, "$classNamespace$alias"),
                 if (alias == target) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
                 else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                 PackageManager.DONT_KILL_APP,

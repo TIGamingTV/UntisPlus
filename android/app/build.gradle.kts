@@ -54,6 +54,12 @@ android {
         getByName("release") {
             signingConfig = signingConfigs.getByName("release")
             manifestPlaceholders["flutterToolLauncherEnabled"] = "false"
+            // Fork test builds (.github/workflows/fork-test-release.yml) use
+            // their own application id so they install next to the official
+            // app instead of conflicting with its signature.
+            System.getenv("ANDROID_APPLICATION_ID_SUFFIX")
+                ?.takeIf { it.isNotBlank() }
+                ?.let { applicationIdSuffix = it }
         }
         getByName("debug") {
             signingConfig = signingConfigs.getByName("debug")

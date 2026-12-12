@@ -1,0 +1,345 @@
+# Fork-only workflow: builds test APKs and IPAs of this fork and publishes
+# them as a GitHub pre-release on this repository (not on ninocss/UntisPlus).
+#
+# * Every push to `fork/test-build` publishes a new test release.
+# * "Run workflow" builds any branch, tag or commit on demand.
+#
+# Android test builds use the application id `com.ninocss.untisplus.fork`, so
+# they install next to the official app instead of conflicting with it.
+# Signing uses the repository secrets ANDROID_KEYSTORE_BASE64,
+# KEY_STORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD. Without them a throwaway key
+# is generated, and updates then need a reinstall.
+# The IPAs are unsigned: sideload them with AltStore/SideStore, or install the
+# `-trollstore` variant with TrollStore.
+name: Fork test release
+
+on:
+  push:
+    branches:
+      - fork/test-build
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch, tag or commit to build'
+        required: true
+        default: 'fork/test-build'
+      build_ipa:
+        description: 'Also build the iOS IPAs'
+        required: true
+        default: true
+        type: boolean
+      prerelease:
+        description: 'Publish as pre-release'
+        required: true
+        default: true
+        type: boolean
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  FLUTTER_VERSION: '3.47.0'
+  JAVA_VERSION: '17'
+  ANDROID_APPLICATION_ID_SUFFIX: '.fork'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-test-release-${{ github.event.inputs.ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  meta:
+    name: Prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.meta.outputs.sha }}
+      tag: ${{ steps.meta.outputs.tag }}
+      app_version: ${{ steps.meta.outputs.app_version }}
+      build_number: ${{ steps.meta.outputs.build_number }}
+      build_ipa: ${{ steps.meta.outputs.build_ipa }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.ref || github.ref }}
+          persist-credentials: false
+
+      - name: Release metadata
+        id: meta
+        env:
+          INPUT_BUILD_IPA: ${{ github.event.inputs.build_ipa }}
+          INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          version="$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)"
+          # Monotonic per workflow run, so test builds update each other.
+          build_number=$((1000 + RUN_NUMBER))
+          tag="test-v${version}-r${RUN_NUMBER}-${sha:0:7}"
+          {
+            echo "sha=$sha"
+            echo "tag=$tag"
+            echo "app_version=$version"
+            echo "build_number=$build_number"
+            echo "build_ipa=${INPUT_BUILD_IPA:-true}"
+            echo "prerelease=${INPUT_PRERELEASE:-true}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Building $tag from $sha"
+
+  quality:
+    name: Analyze & test
+    needs: meta
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.sha }}
+          persist-credentials: false
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Dependencies (local AI stubbed for tests)
+        run: |
+          cp lib/core/api_keys.dart.template lib/core/api_keys.dart
+          printf 'dependency_overrides:\n  fllama:\n    path: tool/fllama_stub\n' > pubspec_overrides.yaml
+          flutter pub get
+
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos
+
+      - name: Test
+        run: flutter test --no-pub
+
+  android:
+    name: Android APKs
+    needs: meta
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.sha }}
+          persist-credentials: false
+
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle*
+            android/**/gradle-wrapper.properties
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: fllama cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/fllama
+          key: ${{ runner.os }}-fllama-android-${{ env.FLUTTER_VERSION }}-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-fllama-android-
+
+      - name: Dependencies
+        run: |
+          cp lib/core/api_keys.dart.template lib/core/api_keys.dart
+          flutter pub get
+
+      - name: Signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          keystore="$RUNNER_TEMP/test-keystore"
+          if [ -n "${KEYSTORE_BASE64:-}" ] && [ -n "${KEY_STORE_PASSWORD:-}" ] &&
+             [ -n "${KEY_ALIAS:-}" ] && [ -n "${KEY_PASSWORD:-}" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          else
+            echo "::warning::No signing secrets configured; using a throwaway key. Installed test builds must be uninstalled before updating."
+            KEY_STORE_PASSWORD="$(openssl rand -hex 16)"
+            KEY_PASSWORD="$KEY_STORE_PASSWORD"
+            KEY_ALIAS="untisplus-test"
+            keytool -genkeypair -v -keystore "$keystore" -storetype PKCS12 \
+              -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KEY_STORE_PASSWORD" -keypass "$KEY_PASSWORD" \
+              -dname "CN=UntisPlus Test Build"
+          fi
+          chmod 600 "$keystore"
+          {
+            echo "storePassword=$KEY_STORE_PASSWORD"
+            echo "keyPassword=$KEY_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "storeFile=$keystore"
+          } > android/key.properties
+          chmod 600 android/key.properties
+
+      - name: Build APKs
+        env:
+          APP_VERSION: ${{ needs.meta.outputs.app_version }}
+          BUILD_NUMBER: ${{ needs.meta.outputs.build_number }}
+        run: |
+          set -euo pipefail
+          flutter build apk --release --split-per-abi \
+            --build-name="$APP_VERSION" --build-number="$BUILD_NUMBER"
+          flutter build apk --release \
+            --build-name="$APP_VERSION" --build-number="$BUILD_NUMBER"
+
+      - name: Collect APKs
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          out=release_assets
+          mkdir -p "$out"
+          apk_dir=build/app/outputs/flutter-apk
+          cp "$apk_dir/app-release.apk" "$out/UntisPlus-${TAG}-universal.apk"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            if [ -f "$apk_dir/app-$abi-release.apk" ]; then
+              cp "$apk_dir/app-$abi-release.apk" "$out/UntisPlus-${TAG}-$abi.apk"
+            fi
+          done
+          ls -la "$out"
+
+      - name: Remove signing material
+        if: always()
+        run: rm -f android/key.properties "$RUNNER_TEMP/test-keystore"
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-apks
+          path: release_assets/*.apk
+          retention-days: 14
+
+  ios:
+    name: iOS IPAs
+    needs: meta
+    if: ${{ needs.meta.outputs.build_ipa == 'true' }}
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.sha }}
+          persist-credentials: false
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: fllama cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/fllama
+          key: ${{ runner.os }}-fllama-ios-${{ env.FLUTTER_VERSION }}-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-fllama-ios-
+
+      - name: Dependencies
+        run: |
+          cp lib/core/api_keys.dart.template lib/core/api_keys.dart
+          flutter pub get
+
+      - name: Build iOS (no codesign)
+        env:
+          APP_VERSION: ${{ needs.meta.outputs.app_version }}
+          BUILD_NUMBER: ${{ needs.meta.outputs.build_number }}
+        run: |
+          flutter build ios --release --no-codesign \
+            --build-name="$APP_VERSION" --build-number="$BUILD_NUMBER"
+
+      - name: Package IPAs
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          app=build/ios/iphoneos/Runner.app
+          out=release_assets
+          mkdir -p "$out" ipa_tmp/Payload
+          ditto --norsrc "$app" ipa_tmp/Payload/Runner.app
+          (cd ipa_tmp && zip -qry "../$out/UntisPlus-${TAG}-unsigned.ipa" Payload)
+          bash tool/prepare_trollstore_ipa.sh "$app" "$out" "UntisPlus-${TAG}-trollstore.ipa"
+          ls -la "$out"
+
+      - name: Upload IPAs
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-ipas
+          path: release_assets/*.ipa
+          retention-days: 14
+
+  release:
+    name: Publish test release
+    needs: [meta, quality, android, ios]
+    if: >-
+      ${{
+        always() &&
+        needs.meta.result == 'success' &&
+        needs.quality.result == 'success' &&
+        needs.android.result == 'success' &&
+        (needs.ios.result == 'success' || needs.ios.result == 'skipped')
+      }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.sha }}
+          fetch-depth: 50
+          persist-credentials: false
+
+      - name: Download builds
+        uses: actions/download-artifact@v8
+        with:
+          path: release_assets
+          merge-multiple: true
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          SHA: ${{ needs.meta.outputs.sha }}
+          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+          REF_NAME: ${{ github.event.inputs.ref || github.ref_name }}
+        run: |
+          set -euo pipefail
+          ls -la release_assets
+          {
+            echo "Test build of \`${REF_NAME}\` at ${SHA:0:7}. Not an official Untis+ release."
+            echo
+            echo "**Android:** install \`arm64-v8a\` (most phones) or \`universal\`."
+            echo "Package \`com.ninocss.untisplus.fork\`, so it installs next to the official app."
+            echo
+            echo "**iOS:** \`-unsigned.ipa\` for AltStore/SideStore, \`-trollstore.ipa\` for TrollStore."
+            echo
+            echo "### Recent commits"
+            git log --no-merges --format='- %s (%h)' -n 15
+          } > notes.md
+          flags=(--target "$SHA" --title "Test build ${TAG#test-}" --notes-file notes.md)
+          if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
+          gh release create "$TAG" release_assets/* --repo "$GITHUB_REPOSITORY" "${flags[@]}"
