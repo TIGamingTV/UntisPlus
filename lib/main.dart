@@ -7,6 +7,7 @@ import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/physics.dart';
@@ -30,10 +31,12 @@ import 'l10n.dart';
 import 'core/time_utils.dart';
 import 'widgets/progressive_edge_blur.dart';
 import 'widgets/expressive_lesson_card.dart';
+import 'widgets/expressive_subject_card.dart';
 import 'widgets/lesson_exam_marker.dart';
 import 'widgets/expressive_now_wave_indicator.dart';
 import 'widgets/tablet_glass_sidebar.dart';
 export 'widgets/expressive_lesson_card.dart';
+export 'widgets/expressive_subject_card.dart';
 export 'widgets/expressive_now_wave_indicator.dart';
 export 'widgets/tablet_glass_sidebar.dart';
 import 'core/settings_store.dart';
@@ -60,6 +63,7 @@ import 'features/exams/data/webuntis_exam_repository.dart';
 import 'features/timetable/data/timetable_repository.dart';
 import 'features/timetable/data/merged_timetable_repository.dart';
 import 'features/timetable/data/teacher_search_index_service.dart';
+import 'features/timetable/domain/timetable_exam.dart';
 import 'features/timetable/domain/teacher_schedule.dart';
 import 'features/timetable/data/room_search_service.dart';
 import 'features/timetable/domain/room_schedule.dart';
@@ -84,7 +88,6 @@ import 'features/absences/data/absence_repository.dart';
 import 'features/absences/domain/absence.dart';
 import 'features/timetable/domain/timetable_lesson_status.dart';
 import 'features/timetable/domain/timetable_element_changes.dart';
-import 'features/timetable/domain/timetable_exam.dart';
 import 'features/ai/domain/ai_models.dart';
 import 'features/ai/application/ai_request_coordinator.dart';
 import 'features/ai/data/ai_chat_history_store.dart';
@@ -100,6 +103,7 @@ import 'platform/native_ui_gateway.dart';
 import 'core/sync_state.dart';
 import 'core/school_models.dart';
 import 'core/design_tokens.dart';
+import 'core/ui/untis_fonts.dart';
 import 'core/api_keys.dart';
 
 export 'features/accounts/domain/untis_account.dart';
@@ -110,6 +114,10 @@ export 'features/updates/data/github_release_repository.dart';
 part 'core/app_theme.dart';
 part 'app/untis_plus_app.dart';
 part 'core/shared_ui.dart';
+part 'core/ui/untis_design_system.dart';
+part 'core/ui/untis_navigation.dart';
+part 'core/ui/untis_layout.dart';
+part 'core/ui/untis_common_ui.dart';
 part 'core/app_state.dart';
 part 'core/custom_backgrounds.dart';
 part 'screens/onboarding_flow.dart';
@@ -166,9 +174,15 @@ part 'widgets/changelog_bottom_sheet.dart';
 part 'widgets/rounded_blur_app_bar.dart';
 part 'services/local_model_download.dart';
 
-final WebUntisExamRepository _webUntisExamRepository = WebUntisExamRepository();
 final TimetableRepository _timetableRepository = TimetableRepository();
 final WebUntisClient _mergedTimetableClient = WebUntisClient();
+
+/// Renews an expired session of the requested profile once, shared with the
+/// other school data of that profile.
+final WebUntisExamRepository _webUntisExamRepository = WebUntisExamRepository(
+  client: _mergedTimetableClient,
+  sessions: _schoolProfileSessions,
+);
 
 /// Sessions of the profiles behind a merged account (and of the profile
 /// behind the absences view). One renewal per profile is shared by all
@@ -273,7 +287,8 @@ AiGenerationSettings _currentAiGenerationSettings() {
 
 LocalModelRuntime _currentLocalModelRuntime({AiGenerationSettings? settings}) {
   final l = appL10nFor(appLocaleNotifier.value);
-  final effectiveSettings = settings ??
+  final effectiveSettings =
+      settings ??
       AiGenerationSettings(
         temperature: aiTemperature,
         maxTokens: effectiveLocalMaxTokens(
@@ -387,6 +402,11 @@ Future<void> _initializeDeferredNativeServices() async {
   } catch (_) {
     // Non-fatal: the periodic background sync will recover.
   }
+  try {
+    await refreshNextLessonRoomNotificationsFromCache();
+  } catch (_) {
+    // Non-fatal: the periodic background sync will recover.
+  }
 }
 
 Future<void> _initializeDeferredAccountData() async {
@@ -396,6 +416,18 @@ Future<void> _initializeDeferredAccountData() async {
   unreadTimetableChangesNotifier.value = changes
       .where((change) => !change.isRead)
       .length;
+}
+
+/// Retries credentials that were unreadable during startup a few times; the
+/// app lifecycle listener covers later unlocks.
+Future<void> _retryCredentialHydrationAfterLaunch() async {
+  for (final delay in const [2, 5, 15]) {
+    if (_credentialHydrationPendingIds.isEmpty) return;
+    await Future<void>.delayed(Duration(seconds: delay));
+    try {
+      await retryPendingCredentialHydration();
+    } catch (_) {}
+  }
 }
 
 /// Migrates legacy AI keys into the secure store and returns the stored keys.
@@ -427,16 +459,14 @@ void main() async {
   // API key is injected at build time via GitHub Actions (WISHKIT_API_KEY secret).
   // If the key is missing or placeholder, we skip WishKit initialization gracefully.
   final String wishKitApiKey = wishkitapikey;
-  final bool wishKitEnabled = wishKitApiKey.isNotEmpty &&
+  final bool wishKitEnabled =
+      wishKitApiKey.isNotEmpty &&
       wishKitApiKey != '...' &&
       !wishKitApiKey.contains('YOUR_API_KEY');
 
   if (wishKitEnabled) {
     try {
-      WishKit.configure(
-        apiKey: wishKitApiKey,
-        appId: 'com.ninocss.untisplus',
-      );
+      WishKit.configure(apiKey: wishKitApiKey, appId: 'com.ninocss.untisplus');
       WishKit.theme = WishKitTheme(
         primaryColor: null, // Uses system primary
       );
@@ -453,7 +483,9 @@ void main() async {
       debugPrintStack(stackTrace: stack);
     }
   } else {
-    debugPrint('⚠️ WishKit disabled: API key not configured or placeholder detected');
+    debugPrint(
+      '⚠️ WishKit disabled: API key not configured or placeholder detected',
+    );
   }
 
   unawaited(OfflineCacheStore.instance.preWarm());
@@ -480,29 +512,23 @@ void main() async {
   final previousAppVersion = prefs.getString('installedAppVersion');
   if (previousAppVersion == null || previousAppVersion != appVersion) {
     await prefs.setBool('showChangelogPending', true);
+    await prefs.setString('installedAppVersion', appVersion);
   }
-  await prefs.setString('installedAppVersion', appVersion);
   showChangelogOnStartup = prefs.getBool('showChangelogPending') ?? false;
   aiEnabledNotifier.value = prefs.getBool('aiEnabled') ?? true;
   demoModeNotifier.value = prefs.getBool('demoMode') ?? false;
   // Demo mode is an explicit temporary choice; do not silently replace it
   // with the last saved account during startup.
   if (!demoModeNotifier.value) {
-    await Future.wait([
-      dateFormattingFuture,
-      initializeUntisAccounts(prefs),
-    ]);
+    await Future.wait([dateFormattingFuture, initializeUntisAccounts(prefs)]);
   } else {
     untisAccountsNotifier.value = List.unmodifiable(_readUntisAccounts(prefs));
     await dateFormattingFuture;
   }
-  final bool isLoggedIn =
-      activeUntisAccountId != null &&
-      untisAccountsNotifier.value.any(
-        (account) =>
-            account.id == activeUntisAccountId &&
-            _accountCanSignIn(account, untisAccountsNotifier.value),
-      );
+  // Credentials the keystore could not hand out yet (locked keychain after a
+  // background launch, transient Android keystore errors) still count as
+  // logged in; they are re-read on resume instead of showing the setup flow.
+  final bool isLoggedIn = hasUsableActiveAccount;
   final legacyOnboardingCompleted =
       prefs.getBool('onboardingCompleted') ?? false;
   final legacyTutorialCompleted = prefs.getBool('tutorialCompleted') ?? false;
@@ -547,6 +573,7 @@ void main() async {
     'gradiant',
     'marmor',
     'paper',
+    'uplus',
   };
   final savedAppIcon = prefs.getString('appIcon') ?? 'default';
   appIconNotifier.value = supportedAppIcons.contains(savedAppIcon)
@@ -611,11 +638,8 @@ void main() async {
       .clamp(0.25, 2.0)
       .toDouble();
   unawaited(nativeUiGateway.setWindowBlur(blurEnabledNotifier.value));
-  await loadAccountPersonalData();
-  pageTransitionNotifier.value = (prefs.getInt('pageTransition') ?? 0).clamp(
-    0,
-    8,
-  );
+  final personalDataFuture = loadAccountPersonalData();
+  final customBackgroundsFuture = loadCustomBackgroundsFromPrefs(prefs);
   mainTabFadeUpEnabledNotifier.value =
       prefs.getBool('mainTabFadeUpEnabled') ?? false;
   useMaterialYouNotifier.value = prefs.getBool('useMaterialYou') ?? true;
@@ -627,7 +651,7 @@ void main() async {
   );
   lessonCleanDesignNotifier.value = prefs.getBool('lessonCleanDesign') ?? false;
   lessonExpressiveDesignNotifier.value =
-      prefs.getBool('lessonExpressiveDesign') ?? false;
+      prefs.getBool('lessonExpressiveDesign') ?? true;
   glowEffectsEnabledNotifier.value =
       prefs.getBool('glowEffectsEnabled') ?? false;
   lessonBlurEnabledNotifier.value = prefs.getBool('lessonBlurEnabled') ?? false;
@@ -657,9 +681,15 @@ void main() async {
   notifyChangeTeacherNotifier.value =
       prefs.getBool('notifyChangeTeacher') ?? true;
   notifyChangeOtherNotifier.value = prefs.getBool('notifyChangeOther') ?? true;
+  nextLessonRoomPushNotifier.value =
+      prefs.getBool('nextLessonRoomPush') ?? false;
+  nextLessonRoom30MinNotifier.value =
+      prefs.getBool('nextLessonRoom30Min') ?? true;
+  nextLessonRoom5MinNotifier.value =
+      prefs.getBool('nextLessonRoom5Min') ?? true;
 
-  await loadCustomBackgroundsFromPrefs(prefs);
-  await loadAiPreferences(prefs, preloadedKeys: await aiKeysFuture);
+  await Future.wait([personalDataFuture, customBackgroundsFuture]);
+  loadAiSyncPreferences(prefs);
 
   if (devModeNotifier.value) {
     unawaited(checkDevServerReachable());
@@ -678,8 +708,16 @@ void main() async {
     ),
   );
 
+  final aiHydrationFuture = () async {
+    final keys = await aiKeysFuture;
+    await loadAiPreferences(prefs, preloadedKeys: keys);
+  }();
+  registerPendingAiHydration(aiHydrationFuture);
+  unawaited(aiHydrationFuture);
+
   unawaited(_initializeDeferredNativeServices());
   unawaited(_initializeDeferredAccountData());
+  unawaited(_retryCredentialHydrationAfterLaunch());
   if (!kIsWeb && !Platform.isIOS) {
     unawaited(checkGithubUpdateAndNotify());
   }

@@ -1,5 +1,39 @@
 part of '../main.dart';
 
+class _CachedThemeEntry {
+  const _CachedThemeEntry({
+    required this.scheme,
+    required this.isAmoled,
+    required this.blurEnabled,
+    required this.glowEffectsEnabled,
+    required this.visualTheme,
+    required this.themeData,
+  });
+
+  final ColorScheme scheme;
+  final bool isAmoled;
+  final bool blurEnabled;
+  final bool glowEffectsEnabled;
+  final AppThemeId visualTheme;
+  final ThemeData themeData;
+
+  bool matches(
+    ColorScheme scheme,
+    bool isAmoled,
+    bool blurEnabled,
+    bool glowEffectsEnabled,
+    AppThemeId visualTheme,
+  ) =>
+      this.scheme == scheme &&
+      this.isAmoled == isAmoled &&
+      this.blurEnabled == blurEnabled &&
+      this.glowEffectsEnabled == glowEffectsEnabled &&
+      this.visualTheme == visualTheme;
+}
+
+_CachedThemeEntry? _cachedLightThemeEntry;
+_CachedThemeEntry? _cachedDarkThemeEntry;
+
 class UntisPlusApp extends StatelessWidget {
   final Widget startScreen;
   const UntisPlusApp({super.key, required this.startScreen});
@@ -11,11 +45,26 @@ class UntisPlusApp extends StatelessWidget {
     bool glowEffectsEnabled,
     AppThemeId visualTheme,
   ) {
+    final cached = scheme.brightness == Brightness.dark
+        ? _cachedDarkThemeEntry
+        : _cachedLightThemeEntry;
+    if (cached != null &&
+        cached.matches(
+          scheme,
+          isAmoled,
+          blurEnabled,
+          glowEffectsEnabled,
+          visualTheme,
+        )) {
+      return cached.themeData;
+    }
     final tokens = UntisThemeTokens.forTheme(
       visualTheme,
       scheme.brightness,
       scheme,
     ).copyWith(glowEffectsEnabled: glowEffectsEnabled);
+    final isDefaultTheme = visualTheme == AppThemeId.defaultTheme;
+    final cardSurface = untisCardSurfaceColor(scheme);
     final expressive = appThemeCapabilities(
       visualTheme,
     ).supportsExpressiveComponents;
@@ -70,14 +119,25 @@ class UntisPlusApp extends StatelessWidget {
       );
     }
 
-    return ThemeData(
+    final built = ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
       extensions: [tokens],
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: <TargetPlatform, PageTransitionsBuilder>{
+          TargetPlatform.android: ProgressiveBackPageTransitionsBuilder(),
+          TargetPlatform.iOS: ProgressiveBackPageTransitionsBuilder(),
+          TargetPlatform.macOS: ProgressiveBackPageTransitionsBuilder(),
+          TargetPlatform.linux: ProgressiveBackPageTransitionsBuilder(),
+          TargetPlatform.windows: ProgressiveBackPageTransitionsBuilder(),
+        },
+      ),
       scaffoldBackgroundColor:
           (isAmoled && scheme.brightness == Brightness.dark)
           ? Colors.black
-          : scheme.surfaceContainerLowest,
+          : (isDefaultTheme
+                ? untisScaffoldBackground(scheme)
+                : scheme.surface),
       textTheme: baseText,
       appBarTheme: AppBarTheme(
         backgroundColor: Colors.transparent,
@@ -131,18 +191,25 @@ class UntisPlusApp extends StatelessWidget {
         ),
         clipBehavior: Clip.antiAlias,
         elevation: 0,
-        color: useBlur
-            ? scheme.surfaceContainerLow.withValues(
-                alpha: tokens.surfaceOpacity,
-              )
-            : scheme.surfaceContainerLow,
+        color: isDefaultTheme
+            ? (useBlur
+                  ? cardSurface.withValues(alpha: tokens.surfaceOpacity)
+                  : cardSurface)
+            : (useBlur
+                  ? scheme.surfaceContainerLow.withValues(
+                      alpha: tokens.surfaceOpacity,
+                    )
+                  : scheme.surfaceContainerLow),
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: useBlur
-            ? scheme.surfaceContainerHigh.withValues(
-                alpha: tokens.surfaceOpacity,
-              )
-            : scheme.surfaceContainerHigh,
+            ? (scheme.brightness == Brightness.light
+                      ? scheme.surfaceContainerLow
+                      : scheme.surfaceContainerHigh)
+                  .withValues(alpha: tokens.surfaceOpacity)
+            : (scheme.brightness == Brightness.light
+                  ? scheme.surfaceContainerLow
+                  : scheme.surfaceContainerHigh),
         surfaceTintColor: scheme.primary,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(
@@ -152,10 +219,13 @@ class UntisPlusApp extends StatelessWidget {
       ),
       bottomSheetTheme: BottomSheetThemeData(
         backgroundColor: useBlur
-            ? scheme.surfaceContainerLow.withValues(
-                alpha: tokens.surfaceOpacity,
-              )
-            : scheme.surfaceContainerLow,
+            ? (scheme.brightness == Brightness.light
+                      ? scheme.surfaceContainerLow
+                      : scheme.surfaceContainerHigh)
+                  .withValues(alpha: tokens.surfaceOpacity)
+            : (scheme.brightness == Brightness.light
+                  ? scheme.surfaceContainerLow
+                  : scheme.surfaceContainerHigh),
         surfaceTintColor: scheme.primary,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(
@@ -163,15 +233,37 @@ class UntisPlusApp extends StatelessWidget {
           ),
         ),
       ),
+      drawerTheme: DrawerThemeData(
+        backgroundColor: scheme.surfaceContainerLow,
+        surfaceTintColor: Colors.transparent,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.horizontal(right: Radius.circular(28)),
+        ),
+      ),
       filledButtonTheme: FilledButtonThemeData(style: commonButtonStyle),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: commonButtonStyle.copyWith(
           elevation: const WidgetStatePropertyAll(0),
-          backgroundColor: WidgetStatePropertyAll(scheme.surfaceContainerHigh),
+          backgroundColor: WidgetStatePropertyAll(
+            isDefaultTheme ? cardSurface : scheme.surfaceContainerHigh,
+          ),
           foregroundColor: WidgetStatePropertyAll(scheme.onSurface),
         ),
       ),
-      outlinedButtonTheme: OutlinedButtonThemeData(style: commonButtonStyle),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: isDefaultTheme
+            ? commonButtonStyle.copyWith(
+                backgroundColor: WidgetStatePropertyAll(
+                  cardSurface.withValues(alpha: 0.78),
+                ),
+                side: WidgetStatePropertyAll(
+                  BorderSide(
+                    color: scheme.outlineVariant.withValues(alpha: 0.45),
+                  ),
+                ),
+              )
+            : commonButtonStyle,
+      ),
       textButtonTheme: TextButtonThemeData(style: commonButtonStyle),
       iconButtonTheme: IconButtonThemeData(
         style: ButtonStyle(
@@ -192,15 +284,24 @@ class UntisPlusApp extends StatelessWidget {
         shape: expressive ? const CircleBorder() : null,
       ),
       segmentedButtonTheme: SegmentedButtonThemeData(
-        style: SegmentedButton.styleFrom(
-          selectedBackgroundColor: scheme.secondaryContainer,
-          selectedForegroundColor: scheme.onSecondaryContainer,
-          shape: expressive
-              ? const StadiumBorder()
-              : RoundedRectangleBorder(
+        style: expressive
+            ? SegmentedButton.styleFrom(
+                selectedBackgroundColor: scheme.primary,
+                selectedForegroundColor: scheme.onPrimary,
+                backgroundColor: scheme.brightness == Brightness.light
+                    ? scheme.surfaceContainer
+                    : scheme.surfaceContainerHigh,
+                foregroundColor: scheme.onSurfaceVariant,
+                side: BorderSide.none,
+                shape: const StadiumBorder(),
+              )
+            : SegmentedButton.styleFrom(
+                selectedBackgroundColor: scheme.secondaryContainer,
+                selectedForegroundColor: scheme.onSecondaryContainer,
+                shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(tokens.controlRadius),
                 ),
-        ),
+              ),
       ),
       chipTheme: ChipThemeData(
         shape: expressive
@@ -225,13 +326,21 @@ class UntisPlusApp extends StatelessWidget {
           if (states.contains(WidgetState.selected)) {
             return scheme.primary;
           }
-          return scheme.surfaceContainerHighest;
+          return scheme.brightness == Brightness.light
+              ? scheme.primaryContainer.withValues(alpha: 0.55)
+              : scheme.surfaceContainerHighest;
         }),
         trackOutlineColor: WidgetStateProperty.resolveWith<Color?>((states) {
           if (states.contains(WidgetState.selected)) {
             return Colors.transparent;
           }
-          return scheme.outline.withValues(alpha: 0.5);
+          return scheme.outline;
+        }),
+        trackOutlineWidth: WidgetStateProperty.resolveWith<double?>((states) {
+          if (states.contains(WidgetState.selected)) {
+            return 0.0;
+          }
+          return 1.8;
         }),
       ),
       sliderTheme: SliderThemeData(
@@ -255,7 +364,7 @@ class UntisPlusApp extends StatelessWidget {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: expressive,
-        fillColor: expressive ? scheme.surfaceContainerHighest : null,
+        fillColor: expressive ? cardSurface : null,
         border: expressive
             ? OutlineInputBorder(
                 borderRadius: BorderRadius.circular(20),
@@ -284,6 +393,20 @@ class UntisPlusApp extends StatelessWidget {
         behavior: SnackBarBehavior.floating,
       ),
     );
+    final entry = _CachedThemeEntry(
+      scheme: scheme,
+      isAmoled: isAmoled,
+      blurEnabled: blurEnabled,
+      glowEffectsEnabled: glowEffectsEnabled,
+      visualTheme: visualTheme,
+      themeData: built,
+    );
+    if (scheme.brightness == Brightness.dark) {
+      _cachedDarkThemeEntry = entry;
+    } else {
+      _cachedLightThemeEntry = entry;
+    }
+    return built;
   }
 
   static final Listenable _appConfigListenable = Listenable.merge([
@@ -427,10 +550,7 @@ class UntisPlusApp extends StatelessWidget {
               },
               home: ChangeNotifierProvider<WishModel>(
                 create: (_) => WishKit.createProvider(),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [startScreen, const _FocusBlurWarmup()],
-                ),
+                child: startScreen,
               ),
             );
           },

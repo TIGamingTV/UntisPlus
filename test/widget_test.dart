@@ -120,7 +120,6 @@ void main() {
     appLocaleNotifier.value = 'de';
     activeUntisAccountId = null;
     untisAccountsNotifier.value = const [];
-    pageTransitionNotifier.value = 0;
     themeModeNotifier.value = ThemeMode.light;
     visualThemeNotifier.value = AppThemeId.defaultTheme;
     blurEnabledNotifier.value = true;
@@ -245,14 +244,12 @@ void main() {
     await tester.tap(find.byIcon(Icons.campaign_outlined).first);
     await tester.pump(const Duration(milliseconds: 350));
     final labels = tester.widgetList<Text>(find.text('Info'));
-    final navLabel = labels.where((label) => label.style?.fontSize == 13.5);
+    // The default theme draws the selected label at 14 pt on its pill.
+    final navLabel = labels.where((label) => label.style?.fontSize == 14);
     expect(navLabel, isNotEmpty);
     final navText = navLabel.first;
     final context = tester.element(find.byType(MainNavigationScreen));
-    expect(
-      navText.style?.color,
-      Theme.of(context).colorScheme.onPrimaryContainer,
-    );
+    expect(navText.style?.color, Theme.of(context).colorScheme.onPrimary);
   });
 
   testWidgets(
@@ -389,8 +386,21 @@ void main() {
       tester.view.physicalSize = Size(width, 800);
       for (final style in [0, 1, 2]) {
         headerStyleNotifier.value = style;
+        // The expressive default theme uses a floating header instead of an
+        // AppBar; header styles apply to the classic themes.
+        final scheme = ColorScheme.fromSeed(seedColor: Colors.teal);
         await tester.pumpWidget(
           MaterialApp(
+            theme: ThemeData(
+              colorScheme: scheme,
+              extensions: [
+                UntisThemeTokens.forTheme(
+                  AppThemeId.glass,
+                  Brightness.light,
+                  scheme,
+                ),
+              ],
+            ),
             home: SettingsPageShell(
               key: ValueKey((width, style)),
               title: 'Konto',
@@ -544,6 +554,11 @@ void main() {
     );
     activeUntisAccountId = account.id;
     untisAccountsNotifier.value = [account];
+    // Tall enough that the chips are not covered by the floating bottom bar.
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 1600);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
 
     await tester.pumpWidget(
       const UntisPlusApp(startScreen: SettingsWidgetsPage()),
@@ -1217,13 +1232,24 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Focus Blur prepares its filter at startup', (tester) async {
-    pageTransitionNotifier.value = 4;
-
+  testWidgets('UntisPlusApp configures ProgressiveBackPageTransitionsBuilder on all platforms', (tester) async {
     await tester.pumpWidget(const UntisPlusApp(startScreen: SizedBox.expand()));
     await tester.pump();
 
-    expect(find.byKey(const ValueKey('focus-blur-warmup')), findsOneWidget);
+    final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+    final builders = app.theme!.pageTransitionsTheme.builders;
+    for (final platform in const [
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+      TargetPlatform.macOS,
+      TargetPlatform.linux,
+      TargetPlatform.windows,
+    ]) {
+      expect(
+        builders[platform],
+        isA<ProgressiveBackPageTransitionsBuilder>(),
+      );
+    }
     expect(tester.takeException(), isNull);
   });
 

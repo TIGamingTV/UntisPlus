@@ -7,12 +7,12 @@ void main() {
   tearDown(() {
     app.showFullTeacherNamesNotifier.value = true;
     app.timetableDaySpanNotifier.value = 1;
-    app.lessonExpressiveDesignNotifier.value = false;
+    app.lessonExpressiveDesignNotifier.value = true;
   });
 
   group('lesson expressive design preference', () {
-    test('defaults to false', () {
-      expect(app.lessonExpressiveDesignNotifier.value, isFalse);
+    test('defaults to true', () {
+      expect(app.lessonExpressiveDesignNotifier.value, isTrue);
     });
 
     test('persists preference when changed', () async {
@@ -41,6 +41,21 @@ void main() {
       expect(app.displayTeacherForLesson(lesson), 'Anna Müller');
     });
 
+    test(
+      'uses the full-name field when the canonical name is an abbreviation',
+      () {
+        app.showFullTeacherNamesNotifier.value = true;
+        expect(
+          app.displayTeacherForLesson(<String, Object?>{
+            '_teacher': 'AM',
+            '_teacherShort': 'AM',
+            '_teacherFull': 'Anna Müller',
+          }),
+          'Anna Müller',
+        );
+      },
+    );
+
     test('prefers the Kürzel when the setting is off', () {
       app.showFullTeacherNamesNotifier.value = false;
       expect(app.displayTeacherForLesson(lesson), 'AM');
@@ -49,7 +64,9 @@ void main() {
     test('falls back to the full name when no Kürzel is known', () {
       app.showFullTeacherNamesNotifier.value = false;
       expect(
-        app.displayTeacherForLesson(<String, Object?>{'_teacher': 'Anna Müller'}),
+        app.displayTeacherForLesson(<String, Object?>{
+          '_teacher': 'Anna Müller',
+        }),
         'Anna Müller',
       );
     });

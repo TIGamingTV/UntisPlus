@@ -103,6 +103,7 @@ internal class UiChannelHandler(
             "gradiant" to ".IconGradiant",
             "marmor" to ".IconMarmor",
             "paper" to ".IconPaper",
+            "uplus" to ".IconUplus",
         )
         val target = aliases[icon] ?: return false
         // Alias classes live in the code namespace, which differs from the
